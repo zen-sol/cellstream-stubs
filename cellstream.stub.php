@@ -1,0 +1,717 @@
+<?php
+
+// The PHP API of cellstream (spec §7), written by hand: docblocks in English,
+// generics for PHPStan, final classes. `cargo xtask stub --check` compares its
+// shape with the stub `cargo php stubs` generates from the extension (§14), so
+// a class or a function enters here with the code that implements it.
+
+namespace CellStream;
+
+/**
+ * The bytes of native memory cellstream holds now, in the whole process: what
+ * the extension allocates outside the memory of PHP, so `memory_limit` and
+ * `memory_get_usage()` do not see it.
+ */
+function memory_usage(): int {}
+
+/**
+ * The most bytes of native memory cellstream has held since the process
+ * loaded the extension.
+ */
+function memory_peak_usage(): int {}
+
+/** A File Format, backed by its file extension. */
+enum Format: string
+{
+    case Csv = 'csv';
+    case Xls = 'xls';
+    case Xlsx = 'xlsx';
+    case Ods = 'ods';
+}
+
+/** Whether a Sheet shows in the tabs; a very hidden one only comes back through a macro. */
+enum SheetVisibility
+{
+    case Visible;
+    case Hidden;
+    case VeryHidden;
+}
+
+/** What a Sheet is: only a Worksheet has rows, and ods and csv give only Worksheets. */
+enum SheetKind
+{
+    case Worksheet;
+    case Chartsheet;
+    case DialogSheet;
+    case MacroSheet;
+    case VbModule;
+}
+
+/**
+ * How an array Formula fills its Cells: a dynamic one spills over as many
+ * Cells as its result needs, and only xlsx has them (xls and ods write it as
+ * a classic one over its range, so without a range only the first value of its
+ * result shows); a classic one, entered with Ctrl+Shift+Enter, fills its range
+ * and no other Cell.
+ */
+enum ArrayKind
+{
+    case Dynamic;
+    case Classic;
+}
+
+/**
+ * What the Writer does with a Style the target File Format cannot represent:
+ * write the closest one it can, or throw `InvalidValue`.
+ */
+enum StyleFidelity
+{
+    case Approximate;
+    case Strict;
+}
+
+/** The underline of a Font. */
+enum Underline
+{
+    case Single;
+    case Double;
+    case SingleAccounting;
+    case DoubleAccounting;
+}
+
+/** The line of a Border. */
+enum BorderStyle
+{
+    case Thin;
+    case Medium;
+    case Dashed;
+    case Dotted;
+    case Thick;
+    case Double;
+    case Hair;
+    case MediumDashed;
+    case DashDot;
+    case MediumDashDot;
+    case DashDotDot;
+    case MediumDashDotDot;
+    case SlantDashDot;
+}
+
+/** The horizontal alignment of a Style. */
+enum HAlign
+{
+    case General;
+    case Left;
+    case Center;
+    case Right;
+    case Fill;
+    case Justify;
+    case CenterContinuous;
+    case Distributed;
+}
+
+/** The vertical alignment of a Style. */
+enum VAlign
+{
+    case Top;
+    case Center;
+    case Bottom;
+    case Justify;
+    case Distributed;
+}
+
+/**
+ * Every exception cellstream throws implements this (spec §8.5): a panic is a
+ * `\Error` outside it, an invalid option a `\ValueError`. A getter is `null`
+ * when the error has no such position. A name with `Index` is 0-based; one
+ * without is a 1-based number, as in the message (`row 5`, column A is 1,
+ * `line 7`).
+ */
+interface Exception extends \Throwable
+{
+    /** The name of the Sheet. */
+    public function getSheet(): ?string;
+
+    /** The row, from 1. */
+    public function getRow(): ?int;
+
+    /** The row, from 0. */
+    public function getRowIndex(): ?int;
+
+    /** The column, from 1: column A is 1. */
+    public function getColumn(): ?int;
+
+    /** The column, from 0: column A is 0. */
+    public function getColumnIndex(): ?int;
+
+    /** The part of the file, such as `xl/worksheets/sheet2.xml` or the `Workbook` stream of an xls. */
+    public function getPart(): ?string;
+
+    /** The byte in the part, from 0. */
+    public function getOffset(): ?int;
+
+    /** The physical line of a csv, from 1; `getLine()` is the PHP line of `\Throwable`. */
+    public function getCsvLine(): ?int;
+
+    /** The physical line of a csv, from 0. */
+    public function getCsvLineIndex(): ?int;
+}
+
+/** The operating system failed on the input, the output or the temporary directory. */
+final class IoFailure extends \RuntimeException implements Exception
+{
+    public function __construct(string $message = "", int $code = 0, ?\Throwable $previous = null) {}
+}
+
+/** The content is not recognised, or it is a File Format cellstream does not support (xlsb, fods, xlsx Strict, BIFF5 and earlier). */
+final class UnsupportedFormat extends \RuntimeException implements Exception
+{
+    public function __construct(string $message = "", int $code = 0, ?\Throwable $previous = null) {}
+}
+
+/** The Workbook is encrypted or protected by a password. */
+final class EncryptedWorkbook extends \RuntimeException implements Exception
+{
+    public function __construct(string $message = "", int $code = 0, ?\Throwable $previous = null) {}
+}
+
+/** The file breaks its specification in a way cellstream does not tolerate; the Reader is unusable afterwards. */
+final class CorruptWorkbook extends \RuntimeException implements Exception
+{
+    public function __construct(string $message = "", int $code = 0, ?\Throwable $previous = null) {}
+}
+
+/** A limit of the target File Format is exceeded; the message names it. The call has no effect. */
+final class LimitExceeded extends \DomainException implements Exception
+{
+    public function __construct(string $message = "", int $code = 0, ?\Throwable $previous = null) {}
+}
+
+/** The target File Format cannot represent a value. The call has no effect. */
+final class InvalidValue extends \DomainException implements Exception
+{
+    public function __construct(string $message = "", int $code = 0, ?\Throwable $previous = null) {}
+}
+
+/** A structure that cannot spill to disk outgrew the Memory Budget; the object is unusable afterwards. */
+final class MemoryBudgetExceeded extends \RuntimeException implements Exception
+{
+    public function __construct(string $message = "", int $code = 0, ?\Throwable $previous = null) {}
+}
+
+/**
+ * The API was misused, the options conflict, or the object is unusable after
+ * an earlier error, which `getPrevious()` then holds.
+ */
+final class InvalidUsage extends \LogicException implements Exception
+{
+    public function __construct(string $message = "", int $code = 0, ?\Throwable $previous = null) {}
+}
+
+/**
+ * A Workbook open for Streaming Read, one Sheet at a time. The File Format is
+ * recognised from the content, never from the name; csv must be declared.
+ */
+final class Reader
+{
+    /** Not callable: it throws an `\Exception`. Use `open()`. */
+    public function __construct() {}
+
+    /**
+     * Opens the Workbook at `$path`: a filesystem path, `file://`, or any
+     * other URL of PHP's streams, such as `php://stdin` or `data://`; one
+     * that cannot seek is first copied to `$tempDir`.
+     *
+     * @param ?Format $format required for csv; another File Format than the content is an `InvalidUsage`
+     * @param ?int $memoryBudget in bytes, at least 1 MiB; `null` takes `cellstream.memory_budget`
+     * @param ?string $tempDir `null` takes `cellstream.temp_dir`, or `sys_get_temp_dir()` when empty
+     * @param bool $rawDates keeps the serial dates of xlsx and xls as numbers
+     * @param ?CsvOptions $csv ignored for the other File Formats, but checked
+     * @throws \ValueError for an invalid option
+     * @throws Exception for a Workbook that cannot be opened
+     */
+    public static function open(
+        string $path,
+        ?Format $format = null,
+        ?int $memoryBudget = null,
+        ?string $tempDir = null,
+        bool $rawDates = false,
+        ?CsvOptions $csv = null,
+    ): self {}
+
+    /**
+     * The File Format of the Workbook.
+     *
+     * @throws Exception an `InvalidUsage` after `close()`
+     */
+    public function format(): Format {}
+
+    /**
+     * The names of the Sheets, in their order, hidden ones included.
+     *
+     * @return list<string>
+     * @throws Exception
+     */
+    public function sheetNames(): array {}
+
+    /**
+     * Chooses a Sheet by its 0-based index or by its name: the exact name
+     * wins, then the first equal regardless of case. Only the Sheet chosen
+     * last can be read.
+     *
+     * @param string|int $nameOrIndex
+     * @throws Exception an `InvalidUsage` when there is no such Sheet
+     */
+    public function sheet(mixed $nameOrIndex): Sheet {}
+
+    /**
+     * Chooses the first Sheet, as `sheet(0)`.
+     *
+     * @throws Exception
+     */
+    public function firstSheet(): Sheet {}
+
+    /**
+     * The Sheets in their order, keyed by their 0-based index, each chosen
+     * when the iteration reaches it. It behaves as a generator: `rewind()`
+     * after `next()` throws `InvalidUsage`.
+     *
+     * @return \Iterator<int, Sheet>
+     * @throws Exception
+     */
+    public function sheets(): Sheets {}
+
+    /**
+     * The Document Properties, with the dates in UTC.
+     *
+     * @throws Exception a `CorruptWorkbook` for broken properties, which leaves the Reader usable
+     */
+    public function properties(): DocumentProperties {}
+
+    /**
+     * Closes the file or the stream. A second call does nothing; any other
+     * method throws `InvalidUsage` afterwards. A Reader destroyed without it
+     * closes silently.
+     */
+    public function close(): void {}
+}
+
+/** A Sheet chosen on a Reader, from `sheet()`, `firstSheet()` or `sheets()`. */
+final class Sheet
+{
+    public readonly string $name;
+
+    /** The 0-based position among the Sheets of the Workbook. */
+    public readonly int $index;
+
+    public readonly SheetVisibility $visibility;
+
+    /** A Sheet that is not a Worksheet gives no rows, no widths and no merged ranges. */
+    public readonly SheetKind $kind;
+
+    /** Not callable: it throws an `\Exception`. */
+    public function __construct() {}
+
+    /**
+     * The rows keyed by their 1-based number in the file, each a list from
+     * column A at 0 without the empty cells at the end. Without
+     * `$skipEmptyRows`, a missing row between two others is `[]`. A Sheet
+     * gives its rows once, and only while no other Sheet was chosen after it.
+     *
+     * @return Rows<mixed> an `\Iterator<int, list<mixed>>`
+     * @throws Exception an `InvalidUsage` on a second call
+     */
+    public function rows(bool $skipEmptyRows = true): Rows {}
+
+    /**
+     * The rows as `rows()` gives them, each a list of `Cell` with `null` in a
+     * column without one. A row of empty cells with a Style is not empty here,
+     * while `rows()` leaves it out. A Sheet gives its rows once, by either
+     * method.
+     *
+     * @return Rows<?Cell> an `\Iterator<int, list<?Cell>>`
+     * @throws Exception an `InvalidUsage` on a second call
+     */
+    public function cells(bool $skipEmptyRows = true): Rows {}
+
+    /**
+     * The explicit column widths in characters, at any time: column A at 0,
+     * `null` for a column of default width, up to the last explicit one.
+     *
+     * @return list<?float>
+     * @throws Exception an `InvalidUsage` when another Sheet was chosen after this one
+     */
+    public function columnWidths(): array {}
+
+    /**
+     * The merged ranges, such as `A1:C1`, once the rows are read to the end.
+     *
+     * @return list<string>
+     * @throws Exception an `InvalidUsage` before the end of the rows or when
+     *     another Sheet was chosen after this one
+     */
+    public function mergedRanges(): array {}
+}
+
+/**
+ * The iterator of `Sheet::rows()`: not part of the API, which promises an
+ * `\Iterator` only.
+ *
+ * @internal
+ * @template T the type of a column: `mixed` for `rows()`, `?Cell` for `cells()`
+ * @implements \Iterator<int, list<T>>
+ */
+final class Rows implements \Iterator
+{
+    /** Not callable: it throws an `\Exception`. */
+    public function __construct() {}
+
+    /** @throws Exception */
+    public function current(): mixed {}
+
+    /** @throws Exception */
+    public function key(): ?int {}
+
+    /** @throws Exception an `InvalidUsage` when another Sheet was chosen */
+    public function next(): void {}
+
+    /** @throws Exception an `InvalidUsage` after `next()` */
+    public function rewind(): void {}
+
+    /** @throws Exception */
+    public function valid(): bool {}
+}
+
+/**
+ * The iterator of `Reader::sheets()`: not part of the API, which promises an
+ * `\Iterator` only.
+ *
+ * @internal
+ * @implements \Iterator<int, Sheet>
+ */
+final class Sheets implements \Iterator
+{
+    /** Not callable: it throws an `\Exception`. */
+    public function __construct() {}
+
+    /** @throws Exception */
+    public function current(): mixed {}
+
+    /** @throws Exception */
+    public function key(): ?int {}
+
+    /** @throws Exception */
+    public function next(): void {}
+
+    /** @throws Exception an `InvalidUsage` after `next()` */
+    public function rewind(): void {}
+
+    /** @throws Exception */
+    public function valid(): bool {}
+}
+
+/**
+ * A Workbook open for Streaming Write. `close()` is mandatory: it completes
+ * the file; until then `$path` keeps what it had.
+ */
+final class Writer
+{
+    /** Not callable: it throws an `\Exception`. Use `create()`. */
+    public function __construct() {}
+
+    /**
+     * Creates the Workbook at the filesystem path `$path` or `file://`,
+     * written beside it and renamed over it by `close()`; or at any other URL
+     * of PHP's streams, such as `php://output` or `php://filter/…`.
+     *
+     * @param ?Format $format `null` takes it from the extension of `$path`; required with `php://output`
+     * @param ?int $memoryBudget in bytes, at least 1 MiB; `null` takes `cellstream.memory_budget`
+     * @param ?string $tempDir `null` takes `cellstream.temp_dir`, or `sys_get_temp_dir()` when empty
+     * @param StyleFidelity $styleFidelity with `Strict`, a Style the File Format cannot hold is an
+     *     `InvalidValue` from the first `addRow()` that passes the object
+     * @param ?DocumentProperties $properties a date is written as its instant, `getTimestamp()`
+     * @param ?CsvOptions $csv ignored for the other File Formats, but checked
+     * @throws \ValueError for an invalid option, or without `$format` an extension that names none
+     * @throws Exception when the Workbook cannot be created
+     */
+    public static function create(
+        string $path,
+        ?Format $format = null,
+        ?int $memoryBudget = null,
+        ?string $tempDir = null,
+        StyleFidelity $styleFidelity = StyleFidelity::Approximate,
+        ?DocumentProperties $properties = null,
+        ?CsvOptions $csv = null,
+    ): self {}
+
+    /**
+     * Starts the Sheet `$name`, after the one written before.
+     *
+     * @param array<int, float>|null $columnWidths widths in characters, 0 to
+     *     255 (0 hides the column), keyed by 0-based column in any order;
+     *     `null` is `[]`
+     * @throws Exception an `InvalidValue` for a name that is not UTF-8 or a
+     *     width that is not finite or outside 0 to 255, a `LimitExceeded` for
+     *     a column past the grid of the File Format
+     * @throws \TypeError for a string key or a width that is not an int or a float
+     * @throws \ValueError for a negative key
+     */
+    public function addSheet(string $name, ?array $columnWidths = null): SheetWriter {}
+
+    /**
+     * Completes the Workbook and closes the stream of a URL, so that a write
+     * filter emits its tail; a second call does nothing. When it fails the
+     * Writer is unusable and its temporary files are gone: every other
+     * method then throws an `InvalidUsage` with the failure as previous.
+     *
+     * @throws Exception
+     */
+    public function close(): void {}
+
+    /** Without `close()` the file is discarded with an `E_WARNING`. */
+    public function __destruct() {}
+}
+
+/** The Sheet a Writer is writing, from `Writer::addSheet()`. */
+final class SheetWriter
+{
+    /** Not callable: it throws an `\Exception`. */
+    public function __construct() {}
+
+    /**
+     * Writes the row numbered `$at` from 1, or without it the row after the
+     * last one written in this Sheet, the first one at row 1.
+     *
+     * An empty string is written as `null` is, and reads back as `null`: in
+     * xlsx and xls Excel would keep it as a Cell that looks empty but is not
+     * (`ISBLANK` gives `FALSE`), and `''` often comes from a database or a
+     * csv for no value. As the Cached Result of a Formula it stays an empty
+     * string, except in a csv.
+     *
+     * @param array<int, mixed> $values keyed by 0-based column, in any order;
+     *     `null`, `string` (never inferred), `int`, `float`, `bool`,
+     *     `ErrorValue`, `\DateTimeInterface` (its wall time, always a
+     *     DateTime), `\DateInterval` (a day is 24 hours), or a `Cell` with
+     *     one of these as its value, the Cached Result of its Formula
+     * @param ?Style $style for the Cells without their own; the Writer keeps
+     *     each Style object it sees, and a colour is 3 or 6 hex digits in
+     *     any case, with or without `#`
+     * @throws Exception an `InvalidValue` for a string that is not UTF-8, an
+     *     `int` beyond ±2^53, `NAN`, `INF`, a year outside 1 to 9999, or a
+     *     `\DateInterval` with years or months and no days of `diff()`, or
+     *     an `$arrayRange` that starts at another Cell, or in xls, xlsx and
+     *     ods a Formula in the range of an array Formula, or an array Formula
+     *     that shares a Cell with another or with a merged range, a
+     *     `LimitExceeded` for a column, a row or an `$arrayRange` past the
+     *     grid of the File Format, an `InvalidUsage` for an `$arrayKind` without a Formula, an
+     *     `$arrayRange` without an `$arrayKind`, an `$at` not after the last
+     *     row written, after `addSheet()` started another Sheet or after the
+     *     Writer's `close()`
+     * @throws \TypeError for a string key or a value of another type
+     * @throws \ValueError for a negative key, an `$at` below 1 or an
+     *     `$arrayRange` not in A1 notation
+     */
+    public function addRow(array $values, ?Style $style = null, ?int $at = null): void {}
+
+    /**
+     * Merges the Cells of `$range` before its first row is written; csv
+     * drops it.
+     *
+     * @param string $range in A1 notation, such as `A1:C2`, letters in any
+     *     case, without `$` or a Sheet name
+     * @throws \ValueError for a range not in A1 notation, or whose first
+     *     Cell is after the last
+     * @throws Exception a `LimitExceeded` for a single Cell, a range that
+     *     overlaps one merged before or leaves the grid of the File Format;
+     *     in xls, xlsx and ods an `InvalidValue` for a range that shares a
+     *     Cell with an array Formula;
+     *     an `InvalidUsage` after its first row is written, after
+     *     `addSheet()` started another Sheet or after the Writer's `close()`
+     */
+    public function mergeCells(string $range): void {}
+}
+
+/**
+ * A Cell with its value, its Formula in Canonical Formula Syntax and its
+ * Style. The constructor checks nothing, and keeps a Formula that is not
+ * UTF-8: the Writer checks the Cell when it writes it. Read from a Workbook,
+ * `$hasFormula` is `true` with `$formula` `null` for a Formula that cannot be
+ * translated. Writing a property throws an `\Exception` and leaves it as it
+ * is.
+ *
+ * A Formula whose result is an array needs its `$arrayKind`, because a file
+ * has to say which Formulas may give one: without it Excel shows
+ * `=@SORT(A1:A3)`, with one result.
+ *
+ *     $sheet->addRow([4 => new Cell(1, '=SORT(A1:A3)', arrayKind: ArrayKind::Dynamic)]);
+ *
+ * `$arrayRange` is in A1 notation and starts at the Cell of the Formula, such
+ * as `E1:E3`; without it the array is that Cell alone, from which Excel
+ * spills a dynamic one by itself. Both are `null` in a Cell read without an
+ * array Formula, and in the other Cells an array fills. Of an array Formula
+ * read with `$formula` `null` the Writer writes only the value.
+ */
+final class Cell
+{
+    /** Whether the Cell has a Formula; built here, whether `$formula` is given. */
+    public readonly bool $hasFormula;
+
+    public function __construct(
+        public readonly mixed $value = null,
+        public readonly ?string $formula = null,
+        public readonly ?Style $style = null,
+        public readonly ?ArrayKind $arrayKind = null,
+        public readonly ?string $arrayRange = null,
+    ) {}
+}
+
+/**
+ * An error value of a Cell, such as `#DIV/0!`. The constructor does not check
+ * the code: writing an unknown one, or one that is not UTF-8, throws
+ * `InvalidValue`. Writing the property throws an `\Exception` and leaves it
+ * as it is.
+ */
+final class ErrorValue
+{
+    public function __construct(public readonly string $code) {}
+}
+
+/**
+ * The Document Properties of a Workbook: `null` is not set, the empty string
+ * is set and empty. The constructor checks nothing, and keeps a string that is
+ * not UTF-8: the Writer does in `create()`. A date stays the object passed
+ * in. Writing a property throws an `\Exception` and leaves it as it is.
+ */
+final class DocumentProperties
+{
+    public function __construct(
+        public readonly ?string $title = null,
+        public readonly ?string $subject = null,
+        public readonly ?string $author = null,
+        public readonly ?string $keywords = null,
+        public readonly ?string $description = null,
+        public readonly ?string $lastModifiedBy = null,
+        public readonly ?\DateTimeInterface $created = null,
+        public readonly ?\DateTimeInterface $modified = null,
+    ) {}
+}
+
+/**
+ * The options of a csv (§9.4); ignored for the other File Formats. The constructor
+ * keeps any string, even one that is not UTF-8: `Reader::open` and
+ * `Writer::create` throw a `\ValueError` for an invalid option. `delimiter`,
+ * `enclosure` and `escape` are ASCII characters different from one another,
+ * never CR or LF; `lineEnding` is `"\r\n"`, `"\n"` or `"\r"`; `bom` needs
+ * UTF-8, UTF-16 or UTF-32. Writing a property throws an `\Exception` and
+ * leaves it as it is.
+ *
+ * Unlike `fgetcsv()`, the escape is not kept in the value: inside an enclosed
+ * field it gives the character after it (`"a\"b"` is `a"b`).
+ */
+final class CsvOptions
+{
+    public function __construct(
+        public readonly ?string $delimiter = null,
+        public readonly string $enclosure = "\"",
+        public readonly ?string $escape = null,
+        public readonly string $encoding = "UTF-8",
+        public readonly string $lineEnding = "\r\n",
+        public readonly bool $sepLine = false,
+        public readonly bool $bom = false,
+        public readonly bool $inferTypes = false,
+        public readonly string $decimalSeparator = ".",
+        public readonly bool $escapeFormulas = false,
+    ) {}
+}
+
+/**
+ * The Style of a row or a Cell (spec §5.3): `null` is the default of the File
+ * Format. The fill and the colors are `#RRGGBB`, the rotation in degrees, the
+ * number format in the syntax of Excel. Nothing is checked here, not even
+ * UTF-8, in the Style, its Font or its Borders: the Writer checks a Style at
+ * the first `addRow()` that uses it.
+ */
+final class Style
+{
+    public function __construct(
+        public readonly ?Font $font = null,
+        public readonly ?string $fill = null,
+        public readonly ?Borders $borders = null,
+        public readonly ?HAlign $hAlign = null,
+        public readonly ?VAlign $vAlign = null,
+        public readonly ?bool $wrapText = null,
+        public readonly ?bool $shrinkToFit = null,
+        public readonly ?int $rotation = null,
+        public readonly ?bool $verticalText = null,
+        public readonly ?bool $locked = null,
+        public readonly ?bool $hidden = null,
+        public readonly ?string $numberFormat = null,
+    ) {}
+
+    /** A copy with the given properties changed; `null` keeps one, a new Style sets one back to `null`. */
+    public function with(
+        ?Font $font = null,
+        ?string $fill = null,
+        ?Borders $borders = null,
+        ?HAlign $hAlign = null,
+        ?VAlign $vAlign = null,
+        ?bool $wrapText = null,
+        ?bool $shrinkToFit = null,
+        ?int $rotation = null,
+        ?bool $verticalText = null,
+        ?bool $locked = null,
+        ?bool $hidden = null,
+        ?string $numberFormat = null,
+    ): self {}
+}
+
+/** The Font of a Style; the size is in points, the color `#RRGGBB`. */
+final class Font
+{
+    public function __construct(
+        public readonly ?string $name = null,
+        public readonly ?float $size = null,
+        public readonly ?bool $bold = null,
+        public readonly ?bool $italic = null,
+        public readonly ?Underline $underline = null,
+        public readonly ?bool $strikethrough = null,
+        public readonly ?string $color = null,
+    ) {}
+
+    /** A copy with the given properties changed; `null` keeps one. */
+    public function with(
+        ?string $name = null,
+        ?float $size = null,
+        ?bool $bold = null,
+        ?bool $italic = null,
+        ?Underline $underline = null,
+        ?bool $strikethrough = null,
+        ?string $color = null,
+    ): self {}
+}
+
+/** The four Borders of a Style; `null` is no border on that side. */
+final class Borders
+{
+    public function __construct(
+        public readonly ?Border $top = null,
+        public readonly ?Border $right = null,
+        public readonly ?Border $bottom = null,
+        public readonly ?Border $left = null,
+    ) {}
+
+    /** The same Border on each side. */
+    public static function all(BorderStyle $style, ?string $color = null): self {}
+}
+
+/** One side of the Borders of a Style; the color is `#RRGGBB`. */
+final class Border
+{
+    public function __construct(
+        public readonly BorderStyle $style,
+        public readonly ?string $color = null,
+    ) {}
+
+    /** A copy with the given properties changed; `null` keeps one. */
+    public function with(?BorderStyle $style = null, ?string $color = null): self {}
+}
